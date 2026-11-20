@@ -1,6 +1,7 @@
 import type { AlertRule, ChartConfig, MathChannel } from '../state/ConfigContext'
-import { evalExpr, isValidExpr } from './expression'
-import { CHANNEL_MAP, frameScope, type Frame } from './simulation'
+import { evalExpr, exprIdentifiers, isValidExpr } from './expression'
+import { STATIC_CHANNEL_REGISTRY, type ChannelRegistry } from './channelRegistry'
+import { frameScope, type Frame } from './simulation'
 
 export interface ActiveAlert {
   id: string
@@ -9,10 +10,11 @@ export interface ActiveAlert {
   channels: string[]
 }
 
-export function evaluateAlerts(frame: Frame | undefined, rules: AlertRule[], charts: Record<string, ChartConfig>, math: MathChannel[]): ActiveAlert[] {
+export function evaluateAlerts(frame: Frame | undefined, rules: AlertRule[], charts: Record<string, ChartConfig>, math: MathChannel[], registry: ChannelRegistry = STATIC_CHANNEL_REGISTRY): ActiveAlert[] {
   if (!frame) return []
   const scope = frameScope(frame)
-  const channelsFor = (expr: string) => [...new Set(expr.match(/[A-Za-z_]\w*/g) ?? [])].filter(id => id in CHANNEL_MAP)
+  const { channelMap, rawLayout } = registry
+  const channelsFor = (expr: string) => [...new Set(exprIdentifiers(expr).map(name => channelMap[name] ? name : rawLayout.byName[name]?.id ?? name))].filter(id => !!channelMap[id])
   const active: ActiveAlert[] = rules
     .filter(rule => rule.enabled && isValidExpr(rule.expr) && evalExpr(rule.expr, scope) >= 1)
     .map(rule => ({ id: rule.id, severity: rule.severity, message: rule.message, channels: channelsFor(rule.expr) }))
@@ -30,8 +32,8 @@ export function evaluateAlerts(frame: Frame | undefined, rules: AlertRule[], cha
     const id = `limit:${trace.channel}:${severity}:${limit}`
     if (seen.has(id)) continue
     seen.add(id)
-    const unit = custom?.unit ?? CHANNEL_MAP[trace.channel]?.unit
-    active.push({ id, severity, message: `${custom?.name ?? CHANNEL_MAP[trace.channel]?.label ?? trace.channel} ≥ ${limit}${unit ? ` ${unit}` : ''}`, channels: [trace.channel] })
+    const unit = custom?.unit ?? channelMap[trace.channel]?.unit
+    active.push({ id, severity, message: `${custom?.name ?? channelMap[trace.channel]?.label ?? trace.channel} ≥ ${limit}${unit ? ` ${unit}` : ''}`, channels: [trace.channel] })
   }
   return active
 }

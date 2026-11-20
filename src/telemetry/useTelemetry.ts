@@ -162,6 +162,13 @@ export function useTelemetry(): Telemetry {
     onAccepted: mapped => onFrameRef.current(mapped.frame),
     // Rates come from every CAN frame's device time, before the 10 Hz resampling.
     onChannels: channels => activityRef.current.observe(channels),
+    clearBuffers: () => {
+      bufRef.current.length = 0
+      historyRef.current.reset()
+      resamplerRef.current.reset()
+      playoutRef.current.reset()
+      activityRef.current.reset()
+    },
   })
   const [, setTick] = useState(0)
   const [laps, setLaps] = useState<Lap[]>([])

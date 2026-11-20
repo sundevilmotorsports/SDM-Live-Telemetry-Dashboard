@@ -1,19 +1,47 @@
+import { testLoggerConfig } from './loggerChannels.testFixture'
 import { rawValues } from './loggerChannels'
+import { createChannelRegistry, STATIC_CHANNEL_REGISTRY } from '../channelRegistry'
+import { frameScope } from '../simulation'
+import { resolveChannel } from '../../components/widgets'
 import { describe, expect, it } from 'vitest'
 import type { ChannelState } from '../live/types'
 import { decodeCanFrame } from './decodeCanFrame'
 import { RAW_DASHBOARD_MAPPINGS, rawChannelsToFrame } from './mapRawToFrame'
+
+const { rawLayout } = createChannelRegistry(testLoggerConfig)
 
 function channels(values: Record<string, number>, tUs = 2_000_000): ChannelState {
   return Object.fromEntries(Object.entries(values).map(([id, value]) => [id, { value, tUs, receivedAtMs: 1 }]))
 }
 
 describe('rawChannelsToFrame', () => {
+  it('uses the layout that wrote each frame, even across a host catalog reorder', () => {
+    const first = { name: 'host_signal', start: 0, len: 1 }
+    const second = { name: 't_MAT', start: 1, len: 1 }
+    const registryFor = (Fixed: typeof first[]) => createChannelRegistry({
+      can_devices: [{ id: 0x600, extended: false, fd: false, signals: { Fixed } }],
+    })
+    const a = registryFor([first, second])
+    const b = registryFor([second, first])
+    const state = channels({ host_signal: 42, t_MAT: 23 })
+    const historical = { ...rawChannelsToFrame(state, 1_000_000, null, a.rawLayout).frame, t: 2 }
+    const current = rawChannelsToFrame(state, 1_000_000, null, b.rawLayout).frame
+    expect(Array.from(historical.raw!)).toEqual([42, 23])
+    expect(Array.from(current.raw!)).toEqual([23, 42])
+    for (const frame of [historical, current]) {
+      expect(rawValues(frame.raw)).toEqual({ host_signal: 42, t_MAT: 23 })
+      expect(frameScope(frame)).toMatchObject({ host_signal: 42, 'raw:host_signal': 42, t_MAT: 23 })
+      expect(resolveChannel('raw:host_signal', frame, [], b)).toMatchObject({ value: 42, def: { label: 'host_signal', max: 255 } })
+    }
+    expect(b.channelMap['raw:host_signal']?.get(rawChannelsToFrame(state, null).frame)).toBeNaN()
+    expect(resolveChannel('raw:host_signal', current, [], STATIC_CHANNEL_REGISTRY).value).toBeNaN()
+  })
   it('leaves every field NaN when no data has arrived, even with a session origin', () => {
     for (const start of [null, 1_000_000]) {
       const result = rawChannelsToFrame({}, start)
       const { raw, ...fields } = result.frame
       expect(Object.values(fields).every(Number.isNaN)).toBe(true)
+      expect(raw).toHaveLength(0)
       expect(rawValues(raw)).toEqual({})
       expect(result.unavailableFields.sort()).toEqual(Object.keys(fields).sort())
       expect(result.unmappedChannels).toEqual([])
@@ -43,7 +71,7 @@ describe('rawChannelsToFrame', () => {
     }
     const state = channels(values)
     const snapshot = structuredClone(state)
-    const result = rawChannelsToFrame(state, null)
+    const result = rawChannelsToFrame(state, null, null, rawLayout)
     const { raw, ...fields } = result.frame
     expect(Object.values(fields).every(Number.isNaN)).toBe(true)
     // Unmapped dashboard fields stay NaN, but every logger channel is still available for raw:<name> charts and math.
@@ -112,9 +140,9 @@ describe('rawChannelsToFrame', () => {
   })
 
   it('maps decoded CAN temperatures as-is, retaining the firmware offset semantics', () => {
-    const decoded = decodeCanFrame({ can_id: 1000, extd: false, dlc: 8, data: '001770283201c200', ts_ms: 1735500000123 })
+    const decoded = decodeCanFrame({ can_id: 1000, extd: false, dlc: 8, data: '001770283201c200', ts_ms: 1735500000123 }, testLoggerConfig)
     if (!decoded.ok) throw new Error(decoded.reason)
-    const result = rawChannelsToFrame(channels(decoded.values), null)
+    const result = rawChannelsToFrame(channels(decoded.values), null, null, rawLayout)
     expect(result.frame.rpm).toBe(6000)
     expect(result.frame.coolant).toBe(90)
     expect(result.frame.oilTemp).toBe(100)

@@ -1,3 +1,4 @@
+import { testLoggerConfig } from './loggerChannels.testFixture'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { sessionFreshness } from '../live/mergeChannelState'
 import { rawChannelsToFrame } from './mapRawToFrame'
@@ -51,6 +52,7 @@ function setup(pages: unknown[][] = [], options: Partial<RawBatchSessionOptions>
   const fetchPage = vi.fn<RawBatchClient['fetchPage']>().mockResolvedValue([])
   for (const page of pages) fetchPage.mockResolvedValueOnce(page)
   const session = new RawBatchSession({
+    config: testLoggerConfig,
     client: { fetchPage }, sessionId: SESSION, staleAfterMs: 3_500, now: () => NOW, ...options,
   })
   sessions.push(session)
@@ -65,6 +67,18 @@ afterEach(() => {
 })
 
 describe('RawBatchSession', () => {
+  it('uses the session config instead of decoding with the fixture catalog', async () => {
+    const { session } = setup([[batch()]], {
+      config: { can_devices: [{ id: REAL_FRAME.can_id, extended: false, fd: false,
+        signals: { Fixed: [{ name: 'host_signal', start: 0, len: 1, scale: 4 }] } }] },
+    })
+    session.start()
+    await settle()
+    expect(session.snapshot().channels).toEqual({
+      host_signal: expect.objectContaining({ value: 4 }),
+    })
+  })
+
   it('starts idle, bootstraps oldest-to-newest and catches up by primary id, not seq', async () => {
     const accepted: RawBatchSnapshot[] = []
     const first = batch(1, { seq: 30, frames: [REAL_FRAME] })

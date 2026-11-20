@@ -5,7 +5,8 @@ import {
 } from './profiles'
 import { PRESETS, PRESET_BY_ID, buildPresetData } from './profilePresets'
 import { discardTrace, makeTrace, normalizeProfileData } from './ConfigContext'
-import { CHANNEL_MAP } from '../telemetry/simulation'
+import { createChannelRegistry } from '../telemetry/channelRegistry'
+import { testLoggerConfig } from '../telemetry/raw/loggerChannels.testFixture'
 
 const LAYOUT = { fuel: true, steering: true, suspension: true, timing: true, gps: true, syncCrosshair: true }
 const ORDER = ['gauges', 'steering', 'suspension', 'bottom']
@@ -142,45 +143,48 @@ describe('export / import', () => {
 })
 
 describe('presets', () => {
+  const registry = createChannelRegistry(testLoggerConfig)
+  const makePresetTrace = (channel: string, color?: string) => makeTrace(channel, color, registry)
+
   it('only reference channels the dashboard knows, and always have a gauge', () => {
     for (const spec of PRESETS) {
       expect(spec.gauges.length).toBeGreaterThan(0)
       for (const chart of spec.charts) {
         expect(chart.channels.length).toBeGreaterThan(0)
-        for (const ch of chart.channels) expect(CHANNEL_MAP[ch], `${spec.id}: ${ch}`).toBeDefined()
+        for (const ch of chart.channels) expect(registry.channelMap[ch], `${spec.id}: ${ch}`).toBeDefined()
         for (const ch of Object.keys(chart.ranges ?? {})) expect(chart.channels).toContain(ch)
       }
-      for (const g of spec.gauges) expect(CHANNEL_MAP[g.channel], `${spec.id} gauge: ${g.channel}`).toBeDefined()
+      for (const g of spec.gauges) expect(registry.channelMap[g.channel], `${spec.id} gauge: ${g.channel}`).toBeDefined()
     }
     expect(new Set(PRESETS.map(p => p.id)).size).toBe(PRESETS.length)
   })
 
   it('build valid layouts that survive normalization unchanged, with distinct trace colors and unique chart ids', () => {
     for (const spec of PRESETS) {
-      const built = buildPresetData(spec, makeTrace, LAYOUT, ORDER)
-      expect(normalizeProfileData(built)).toEqual(built)
+      const built = buildPresetData(spec, makePresetTrace, LAYOUT, ORDER)
+      expect(normalizeProfileData(built, registry)).toEqual(built)
       for (const id of built.chartOrder) {
         const colors = built.chartCfg[id].traces.map(t => t.color.toLowerCase())
         expect(new Set(colors).size, `${spec.id} ${id}`).toBe(colors.length)
       }
     }
-    const a = buildPresetData(PRESET_BY_ID['engine-vitals'], makeTrace, LAYOUT, ORDER)
-    const b = buildPresetData(PRESET_BY_ID['engine-vitals'], makeTrace, LAYOUT, ORDER)
+    const a = buildPresetData(PRESET_BY_ID['engine-vitals'], makePresetTrace, LAYOUT, ORDER)
+    const b = buildPresetData(PRESET_BY_ID['engine-vitals'], makePresetTrace, LAYOUT, ORDER)
     expect(a.chartOrder.filter(id => b.chartOrder.includes(id))).toEqual([])
   })
 
   it('apply chart ranges and gauge limits', () => {
-    const built = buildPresetData(PRESET_BY_ID['engine-vitals'], makeTrace, LAYOUT, ORDER)
+    const built = buildPresetData(PRESET_BY_ID['engine-vitals'], makePresetTrace, LAYOUT, ORDER)
     const pressures = built.chartCfg[built.chartOrder[2]]
     expect(pressures.traces.find(t => t.channel === 'raw:p_oil')).toMatchObject({ min: 0, max: 800 })
     expect(built.gauges[0]).toMatchObject({ channel: 'rpm', warnAt: 6800, dangerAt: 7400 })
     expect(built.layout).toMatchObject({ steering: false, suspension: false, timing: true })
-    expect(buildPresetData(PRESET_BY_ID.blank, makeTrace, LAYOUT, ORDER).chartOrder).toEqual([])
+    expect(buildPresetData(PRESET_BY_ID.blank, makePresetTrace, LAYOUT, ORDER).chartOrder).toEqual([])
   })
 
   it('adding a preset gives a named profile that remembers its preset', () => {
     const spec = PRESET_BY_ID.speeds
-    const s = addProfile(host(), { name: spec.name, data: buildPresetData(spec, makeTrace, LAYOUT, ORDER), presetId: spec.id })
+    const s = addProfile(host(), { name: spec.name, data: buildPresetData(spec, makePresetTrace, LAYOUT, ORDER), presetId: spec.id })
     const p = s.profiles.find(x => x.id === s.activeProfileId) as Profile
     expect(p).toMatchObject({ name: 'Speeds', presetId: 'speeds' })
     expect(s.chartOrder).toHaveLength(spec.charts.length)

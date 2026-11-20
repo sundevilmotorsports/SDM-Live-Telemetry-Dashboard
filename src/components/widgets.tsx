@@ -1,15 +1,16 @@
 import { useState, useEffect } from 'react'
 import {
-  Frame, MONO, clamp, fmtTime, fmtNum, CHANNEL_MAP, ChannelDef, frameScope,
+  Frame, MONO, clamp, fmtTime, fmtNum, ChannelDef, frameScope,
   TRACK_PATH, TRACK_WP, S1_IDX, S2_IDX, interpolateTrack,
 } from '../telemetry/simulation'
+import { STATIC_CHANNEL_REGISTRY, type ChannelRegistry } from '../telemetry/channelRegistry'
 import { MathChannel, type SupabaseMode } from '../state/ConfigContext'
 import { evalExpr } from '../telemetry/expression'
 import { convertValue, resolveUnit, type UnitDef, type UnitPrefs } from '../telemetry/units'
 import { deltaUnit, zeroedValue, type Baselines } from '../telemetry/zeroing'
 
 // Resolve any channel/math id to a value + display metadata for the given frame
-export function resolveChannel(id: string, f: Frame, math: MathChannel[]): { value: number; def: Omit<ChannelDef, 'get'> } {
+export function resolveChannel(id: string, f: Frame, math: MathChannel[], registry: ChannelRegistry = STATIC_CHANNEL_REGISTRY): { value: number; def: Omit<ChannelDef, 'get'> } {
   if (id.startsWith('math:')) {
     const mc = math.find(m => m.id === id.slice(5))
     if (mc) {
@@ -17,9 +18,11 @@ export function resolveChannel(id: string, f: Frame, math: MathChannel[]): { val
       return { value: Number.isFinite(value) ? value : NaN, def: { id, label: mc.name, unit: mc.unit, min: 0, max: Math.max(1, Number.isFinite(value) ? value * 1.5 : 100), color: '#c88bff' } }
     }
   }
-  const c = CHANNEL_MAP[id] ?? CHANNEL_MAP['speed']
+  const c = registry.channelMap[id]
+  // Saved traces may refer to a channel absent from this host's catalog. Never show speed in its place.
+  if (!c) return { value: NaN, def: { id, label: id, unit: '', min: 0, max: 100, color: '#919191' } }
   const { get, ...def } = c
-  return { value: c.get(f), def }
+  return { value: get(f), def }
 }
 
 /**
@@ -27,18 +30,18 @@ export function resolveChannel(id: string, f: Frame, math: MathChannel[]): { val
  * converted; `conv` lets callers convert gauge/chart limits the same way. The channel's
  * data, alerts, and math stay in the base unit.
  */
-export function resolveChannelDisplay(id: string, f: Frame, math: MathChannel[], prefs: UnitPrefs, baselines: Baselines = {}): { value: number; def: Omit<ChannelDef, 'get'>; conv: UnitDef; zeroed: boolean } {
-  const { value, def } = resolveChannel(id, f, math)
+export function resolveChannelDisplay(id: string, f: Frame, math: MathChannel[], prefs: UnitPrefs, baselines: Baselines = {}, registry: ChannelRegistry = STATIC_CHANNEL_REGISTRY): { value: number; def: Omit<ChannelDef, 'get'>; conv: UnitDef; zeroed: boolean } {
+  const { value, def } = resolveChannel(id, f, math, registry)
   const conv = resolveUnit(def.unit, prefs[id])
   const z = zeroedValue(value, baselines[id], f.t)
   return { value: convertValue(z.value, z.zeroed ? deltaUnit(conv) : conv), def: { ...def, unit: conv.label, min: convertValue(def.min, conv), max: convertValue(def.max, conv) }, conv, zeroed: z.zeroed }
 }
 
 /** Per-frame getter for charts: chosen unit, minus the baseline that was in effect at that frame's time. */
-export function channelDisplayGetter(id: string, math: MathChannel[], conv: UnitDef, baselines: Baselines): (f: Frame) => number {
+export function channelDisplayGetter(id: string, math: MathChannel[], conv: UnitDef, baselines: Baselines, registry: ChannelRegistry = STATIC_CHANNEL_REGISTRY): (f: Frame) => number {
   const segments = baselines[id]
   return f => {
-    const z = zeroedValue(resolveChannel(id, f, math).value, segments, f.t)
+    const z = zeroedValue(resolveChannel(id, f, math, registry).value, segments, f.t)
     return convertValue(z.value, z.zeroed ? deltaUnit(conv) : conv)
   }
 }

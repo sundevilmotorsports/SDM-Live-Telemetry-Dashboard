@@ -1,6 +1,8 @@
 import { MONO } from '../telemetry/simulation'
 import { useTelemetryStatus } from '../state/TelemetryStatusContext'
 import { RAW_DASHBOARD_MAPPINGS } from '../telemetry/raw/mapRawToFrame'
+import { useLoggerConfig } from '../telemetry/raw/LoggerConfigContext'
+import { loggerConfigSourceLabel } from './LoggerConfigControls'
 
 const textStyle = { fontFamily: MONO, fontSize: 8, color: '#b6b6b6', lineHeight: 1.6 }
 const headingStyle = { ...textStyle, color: '#cccccc', letterSpacing: '0.1em' }
@@ -8,10 +10,12 @@ const headingStyle = { ...textStyle, color: '#cccccc', letterSpacing: '0.1em' }
 export default function RawSourceDetails() {
   const telemetry = useTelemetryStatus()
   const diag = telemetry?.rawDiagnostics
+  const { snapshot: { runtime } } = useLoggerConfig()
   return (
     <div className="flex flex-col gap-2 p-2 rounded" style={{ backgroundColor: '#0c0c0c', border: '1px solid #222' }}>
       <span style={headingStyle}>LOCAL CAN PROCESSING</span>
-      <span style={textStyle}>Reads telemetry.can_batches for one session. Byte order, signedness, multiplexing, and scaling come from the pinned logger/config.json. No ingest credentials or writes are needed.</span>
+      <span style={textStyle}>Reads telemetry.can_batches for one session. The active logger config defines byte order, signedness, multiplexing, and scaling. No ingest credentials or writes are needed.</span>
+      <span style={{ ...textStyle, overflowWrap: 'anywhere' }}>Logger config source: {runtime ? loggerConfigSourceLabel(runtime.source) : 'None active'}</span>
       <span style={{ ...textStyle, color: '#e8b65b' }}>Sign-in required: only authenticated users can read can_batches, and RLS returns an empty list (not an error) to anyone else. Never use a service-role key in the browser.</span>
       <span style={headingStyle}>DIAGNOSTICS</span>
       <span style={textStyle}>{diag

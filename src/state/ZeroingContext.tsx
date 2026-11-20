@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useConfig } from './ConfigContext'
 import type { Telemetry } from '../telemetry/useTelemetry'
+import { useChannelRegistry } from '../telemetry/channelRegistry'
 import { buildChannelRows } from '../telemetry/channelAvailability'
 import { evalExpr, exprIdentifiers, isValidExpr } from '../telemetry/expression'
 import { frameScope } from '../telemetry/simulation'
@@ -25,6 +26,7 @@ const ZeroingCtx = createContext<Zeroing>(EMPTY)
 /** Evaluates the rest condition on each new frame and captures baselines for enabled channels. */
 export function ZeroingProvider({ telemetry, children }: { telemetry: Telemetry; children: ReactNode }) {
   const { autoZero, restCondition, restHoldS, telemetrySource, supabaseMode } = useConfig()
+  const { rawLayout } = useChannelRegistry()
   const zeroer = useRef(new RestZeroer())
   const [baselines, setBaselines] = useState<Baselines>({})
   const [rest, setRest] = useState<{ state: RestState; forS: number | null }>({ state: 'unavailable', forS: null })
@@ -33,7 +35,7 @@ export function ZeroingProvider({ telemetry, children }: { telemetry: Telemetry;
 
   const rowsRef = useRef<Record<string, number>>({})
   rowsRef.current = Object.fromEntries(buildChannelRows({
-    source: telemetrySource, mode: supabaseMode, stats: telemetry.channelStats, latest,
+    source: telemetrySource, mode: supabaseMode, stats: telemetry.channelStats, latest, rawLayout,
     connected: telemetry.connectionStatus === 'connected', packetRate: telemetry.packetRate,
   }).map(r => [r.key, r.value]))
 

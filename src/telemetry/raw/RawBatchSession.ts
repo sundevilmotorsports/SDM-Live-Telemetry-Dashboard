@@ -2,6 +2,7 @@ import { sanitizeStatusError } from '../live/broadcastClient'
 import { mergeChannels } from '../live/mergeChannelState'
 import { EMPTY_DIAGNOSTICS, type ChannelState, type LiveDiagnostics } from '../live/types'
 import { decodeCanFrame } from './decodeCanFrame'
+import type { LoggerConfig } from './config/schema'
 
 export const RAW_POLL_INTERVAL_MS = 1_000
 export const RAW_FETCH_TIMEOUT_MS = 10_000
@@ -48,6 +49,8 @@ export interface RawBatchClient {
 
 export interface RawBatchSessionOptions {
   client: RawBatchClient
+  /** Composed decoder config for this session. Restart the session when it changes. */
+  config: LoggerConfig
   sessionId: string
   staleAfterMs: number
   now?: () => number
@@ -274,7 +277,7 @@ export class RawBatchSession {
     const now = this.options.now ? this.options.now() : Date.now()
     this.diagnostics.received++
     this.diagnostics.lastReceiptMs = now
-    const decoded = decodeCanFrame(raw)
+    const decoded = decodeCanFrame(raw, this.options.config)
     if (!decoded.ok || !Number.isSafeInteger(decoded.timestampMs * 1_000)) {
       this.diagnostics.invalid++
       this.diagnostics.lastError = `Invalid raw CAN frame (${decoded.ok ? 'unsafe microsecond timestamp' : decoded.reason})`

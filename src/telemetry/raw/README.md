@@ -62,14 +62,11 @@ telemetry.can_batches (one session_id)
 
 ## Decoder source of truth
 
-`loggerConfig.json` is copied byte-for-byte from:
+At dashboard startup, the app fetches [`config.json` from the logger's `master` branch](https://raw.githubusercontent.com/sundevilmotorsports/logger/master/config.json) once. The validated config stays in memory and feeds both the decoder and channel catalog. There is no bundled production fallback. In **Settings → Source → Supabase Raw CAN**, use **Upload JSON** or **Paste JSON** to override it, or **Use GitHub config** to fetch the default again. Reloading the page discards the override. If GitHub is unavailable, retry or supply a file; simulation and independent sources still work.
 
-- Repository: https://github.com/sundevilmotorsports/logger
-- Commit: `9338e3cfb6c77be5bfc485b3cc75e502d610514e`
-- Config blob SHA: `550fd023c1d2103e3ef71001f18a5679896db136`
-- Semantics: `src/can.rs`, with ADC behavior described in `src/adc.rs`
+Switching config during a raw run resets the local telemetry history and derived state, not the database session or saved layouts. A failed reset blocks raw decoding until reset succeeds or the page reloads. The displayed logger-config hash excludes dashboard extensions and is not reported by the car: verify the active config matches the vehicle, particularly for past sessions. An upstream schema or decoding-semantics change may still require a dashboard update.
 
-No runtime GitHub request is required. A config update is an intentional code change; rerun tests when it changes. The backend currently carries no decoder/config revision per batch, so ensure this snapshot matches the producing vehicle setup before trusting readings operationally.
+Firmware semantics come from the logger's `src/can.rs` and `src/adc.rs`. The historical config with Git blob SHA `550fd023c1d2103e3ef71001f18a5679896db136` is retained only as a deterministic test fixture.
 
 Important firmware semantics:
 
@@ -124,7 +121,7 @@ Run `npm test`, `npx tsc --noEmit`, and `npm run build`. Tests cover real stored
 
 ## Every logger channel
 
-Every channel in `loggerConfig.json` is a dashboard channel (`raw:<name>`, or its dashboard field when mapped) and appears grouped in the channel list, charts, gauges, math, and the Channels tab. ADC inputs and the 8-byte tyre arrays cannot show live data yet; see `docs/logger-channels.md` for why and the fix for each. Dashboard-side frames (e.g. a future logger ADC broadcast) go in `canExtensions.json`, merged with the vendored config.
+The active logger config determines the channel catalog (`raw:<name>`, or its dashboard field when mapped). Numeric CAN channels can be charted; ADC-only inputs are unavailable from raw CAN, and opaque arrays are shown as hex. See `docs/logger-channels.md` for details. Dashboard-side frames go in `canExtensions.json`, composed with the active logger config before activation.
 
 ## Profiles (whole-screen layouts)
 

@@ -1,5 +1,5 @@
 import { wheelReferenceSpeed, WHEEL_REFERENCE_DESCRIPTION } from './wheelSpeed'
-import { LOGGER_CHANNELS, LOGGER_INDEX } from './raw/loggerChannels'
+import { rawChannelValue, type LoggerChannelLayout, type RawChannelValues } from './raw/loggerChannels'
 
 // ── Telemetry simulation: frames, channels, track geometry ──────────────────
 
@@ -26,8 +26,8 @@ export interface Frame {
   lapTime: number
   lapNum: number
   suspFL: number; suspFR: number; suspRL: number; suspRR: number
-  /** Raw CAN only: every logger channel's held value, slot = LOGGER_INDEX[name]; NaN = none yet. */
-  raw?: Float64Array
+  /** Raw CAN only: held values in the sample buffer's layout; NaN = none yet. */
+  raw?: RawChannelValues
 }
 
 export function clamp(v: number, lo: number, hi: number) { return Math.max(lo, Math.min(hi, v)) }
@@ -112,24 +112,22 @@ const LOGGER_PALETTE = ['#7fd4ff', '#ffb366', '#8cff8c', '#ff8c8c', '#ffff8c', '
 /**
  * Every logger channel that is not already shown by a dashboard field, as a chartable
  * channel `raw:<name>` (MoTeC-style: every logged channel can go on any chart or gauge).
- * Opaque byte arrays cannot be plotted and are listed separately (see LOGGER_CHANNELS).
+ * Opaque byte arrays cannot be plotted and are listed separately in the catalog.
  */
-export const LOGGER_CHANNEL_DEFS: ChannelDef[] = LOGGER_CHANNELS
-  .filter(c => !c.mappedField && c.kind !== 'opaque')
-  .map((c, i) => {
-    const slot = LOGGER_INDEX[c.name]
-    return {
+export function buildLoggerChannelDefs(layout: LoggerChannelLayout): ChannelDef[] {
+  return layout.channels.filter(c => !c.mappedField && c.kind !== 'opaque').map((c, i) => ({
     id: c.id, label: c.name, unit: c.unit, min: c.min, max: c.max, group: c.group,
     color: LOGGER_PALETTE[i % LOGGER_PALETTE.length],
     description: c.note ? `${c.source}. ${c.note}` : c.source,
-    get: (f: Frame) => (f.raw ? f.raw[slot] : NaN),
-  }
-  })
+    get: (f: Frame) => rawChannelValue(f.raw, c.name),
+  }))
+}
 
-/** Dashboard channels followed by every logger channel. CHANNELS stays the fixed dashboard set. */
-export const ALL_CHANNELS: ChannelDef[] = [...CHANNELS, ...LOGGER_CHANNEL_DEFS]
-
-export const CHANNEL_MAP: Record<string, ChannelDef> = Object.fromEntries(ALL_CHANNELS.map(c => [c.id, c]))
+/** Built-in dashboard channels only; raw channels live in the host's registry. */
+export const CHANNEL_MAP: Record<string, ChannelDef> = Object.assign(
+  Object.create(null), Object.fromEntries(CHANNELS.map(c => [c.id, c])),
+)
+export const DASHBOARD_CHANNEL_MAP: Readonly<Record<string, ChannelDef | undefined>> = CHANNEL_MAP
 
 // ── Time-series chart base definitions (left column) ─────────────────────────
 export interface ChartExtra { channel: string; color: string }
@@ -158,13 +156,19 @@ export const CHART_BASE_MAP: Record<string, ChartBase> = Object.fromEntries(CHAR
 
 // Build the numeric scope object used by the expression evaluator
 export function frameScope(f: Frame): Record<string, number> {
-  const s: Record<string, number> = {}
+  const s: Record<string, number> = Object.create(null)
   for (const c of CHANNELS) s[c.id] = c.get(f)
   // Logger channels by their own names (quote names that are not identifiers: '%_TPS').
-  if (f.raw) {
-    for (let i = 0; i < LOGGER_CHANNELS.length; i++) {
-      const name = LOGGER_CHANNELS[i].name
+  if (f.raw?.layout) {
+    const { channels } = f.raw.layout
+    for (let i = 0; i < channels.length; i++) {
+      const { name } = channels[i]
       if (Number.isFinite(f.raw[i]) && !(name in s)) s[name] = f.raw[i]
+    }
+    // Trace limits use channel ids, not bare logger names. Give canonical ids precedence.
+    for (let i = 0; i < channels.length; i++) {
+      const { id, mappedField, kind } = channels[i]
+      if (!mappedField && kind === 'numeric' && Number.isFinite(f.raw[i])) s[id] = f.raw[i]
     }
   }
   return s

@@ -1,5 +1,7 @@
-import { useState } from 'react'
-import { MONO, ALL_CHANNELS, CHANNEL_MAP } from '../telemetry/simulation'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { MONO } from '../telemetry/simulation'
+import { useChannelRegistry } from '../telemetry/channelRegistry'
+import type { ConfigActionOptions } from '../telemetry/raw/config/store'
 import { isValidExpr } from '../telemetry/expression'
 import { WHEEL_REFERENCE_DESCRIPTION } from '../telemetry/wheelSpeed'
 import { useConfig, GaugeConfig, AlertRule, MathChannel, ConfigTarget, DEFAULT_STALE_MS, GAUGE_STYLES } from '../state/ConfigContext'
@@ -8,6 +10,7 @@ import { DASHBOARD_FIELD_MAPPINGS, UNMAPPED_DASHBOARD_FIELDS, channelLabel, gpsP
 import type { ChannelState } from '../telemetry/live/types'
 import { LIVE_CHANNEL_MAP } from '../telemetry/live/channelSet1'
 import { publicHost } from '../telemetry/live/broadcastClient'
+import LoggerConfigControls, { loggerConfigSourceLabel } from './LoggerConfigControls'
 import RawSourceDetails from './RawSourceDetails'
 import SessionControls from './SessionControls'
 
@@ -57,15 +60,19 @@ function TITLE(target: ConfigTarget, chartTitle?: string): string {
 
 export function WidgetConfigModal() {
   const cfg = useConfig()
+  const { allChannels, channelMap } = useChannelRegistry()
   const target = cfg.configTarget!
   const [open, setOpen] = useState({ gauges: true, alerts: false, math: false, layout: false })
   const t = (k: keyof typeof open) => setOpen(o => ({ ...o, [k]: !o[k] }))
 
   const channelOpts = [
     // Every channel, including every logger channel (grouped like the channel list).
-    ...ALL_CHANNELS.map(c => ({ value: c.id, label: `${c.group ? `${c.group} · ` : ''}${c.label} (${c.unit || '—'})` })),
+    ...allChannels.map(c => ({ value: c.id, label: `${c.group ? `${c.group} · ` : ''}${c.label} (${c.unit || '—'})` })),
     ...cfg.math.map(m => ({ value: `math:${m.id}`, label: `∑ ${m.name}` })),
   ]
+  const channelValues = new Set(channelOpts.map(option => option.value))
+  const unavailableOption = (channel: string) => !channelValues.has(channel)
+    && <option value={channel} disabled>{channel} (unavailable)</option>
   const updateGauge = (id: string, patch: Partial<GaugeConfig>) => cfg.setGauges(cfg.gauges.map(g => (g.id === id ? { ...g, ...patch } : g)))
   const updateAlert = (id: string, patch: Partial<AlertRule>) => cfg.setAlerts(cfg.alerts.map(a => (a.id === id ? { ...a, ...patch } : a)))
   const updateMath = (id: string, patch: Partial<MathChannel>) => cfg.setMath(cfg.math.map(m => (m.id === id ? { ...m, ...patch } : m)))
@@ -94,9 +101,10 @@ export function WidgetConfigModal() {
               <input type="color" value={tr.color} onChange={e => cfg.updateTrace(id, i, { color: e.target.value })}
                 style={{ width: 24, height: 20, padding: 0, border: '1px solid #2e2e2e', borderRadius: 3, background: 'none', cursor: 'pointer', flexShrink: 0 }} />
               <select style={small} value={tr.channel} onChange={e => {
-                const ch = e.target.value; const def = ch.startsWith('math:') ? null : CHANNEL_MAP[ch]
+                const ch = e.target.value; const def = ch.startsWith('math:') ? null : channelMap[ch]
                 cfg.updateTrace(id, i, def ? { channel: ch, min: def.min, max: def.max } : { channel: ch })
               }}>
+                {unavailableOption(tr.channel)}
                 {channelOpts.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
               </select>
               <button title={tr.hidden ? 'Show' : 'Hide'} onClick={() => cfg.updateTrace(id, i, { hidden: !tr.hidden })} style={idBtn(tr.hidden ? '#555' : '#00ccff')}>{tr.hidden ? 'HIDDEN' : 'SHOWN'}</button>
@@ -151,9 +159,10 @@ export function WidgetConfigModal() {
             {cfg.gauges.length > 1 && <button onClick={() => cfg.setGauges(cfg.gauges.filter(x => x.id !== g.id))} style={idBtn('#ff6644')}>REMOVE</button>}
           </div>
           <select style={selectStyle} value={g.channel} onChange={e => {
-            const ch = e.target.value; const def = ch.startsWith('math:') ? null : CHANNEL_MAP[ch]
+            const ch = e.target.value; const def = ch.startsWith('math:') ? null : channelMap[ch]
             updateGauge(g.id, def ? { channel: ch, min: def.min, max: def.max, warnAt: null, dangerAt: null } : { channel: ch })
           }}>
+            {unavailableOption(g.channel)}
             {channelOpts.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
           </select>
           <div className="flex items-center gap-1">
@@ -175,7 +184,7 @@ export function WidgetConfigModal() {
             <div className="flex flex-col gap-1 flex-1"><span style={{ ...labelStyle, color: '#ff3333' }}>DANGER ≥</span>
               <input type="number" value={num(g.dangerAt)} placeholder="off" onChange={e => updateGauge(g.id, { dangerAt: e.target.value === '' ? null : Number(e.target.value) })} style={selectStyle} /></div>
           </div>
-          {(g.warnAt != null || g.dangerAt != null) && <ThresholdBar min={g.min} max={g.max} warnAt={g.warnAt} dangerAt={g.dangerAt} color={g.channel.startsWith('math:') ? '#c88bff' : CHANNEL_MAP[g.channel]?.color ?? '#00ccff'} />}
+          {(g.warnAt != null || g.dangerAt != null) && <ThresholdBar min={g.min} max={g.max} warnAt={g.warnAt} dangerAt={g.dangerAt} color={g.channel.startsWith('math:') ? '#c88bff' : channelMap[g.channel]?.color ?? '#00ccff'} />}
         </div>
       ))}
       <button onClick={() => cfg.setGauges([...cfg.gauges, { id: `g${Date.now()}`, channel: 'coolant', style: 'vbar', min: 40, max: 130, warnAt: 105, dangerAt: 115 }])} style={{ ...idBtn('#4488ff'), width: '100%', padding: '6px' }}>+ ADD GAUGE</button>
@@ -360,7 +369,7 @@ export function WidgetConfigModal() {
         </div>
       )}
 
-      {cfg.telemetrySource === 'supabase' && <SupabaseSourcePanel />}
+      <SupabaseSourcePanel />
     </div>
   )
 
@@ -455,6 +464,24 @@ function SupabaseSourcePanel() {
   const diag = telemetry?.source === 'supabase' ? telemetry.diagnostics : null
   const age = diag?.lastAcceptedMs == null ? null : Date.now() - diag.lastAcceptedMs
   const raw = cfg.supabaseMode === 'raw'
+  const supabase = cfg.telemetrySource === 'supabase'
+  const connection = telemetry?.source === 'supabase' ? telemetry.connectionStatus : null
+  const activeRaw = supabase && raw && (connection === 'connected' || connection === 'connecting'
+    || (connection === 'error' && !!telemetry?.rawDiagnostics?.receivedBatches))
+  const confirmState = useRef<boolean | null>(null)
+  // The store calls this after preparing the candidate, not when the user starts the load.
+  useLayoutEffect(() => {
+    confirmState.current = activeRaw
+    return () => { confirmState.current = null }
+  }, [activeRaw])
+  const confirmReset: NonNullable<ConfigActionOptions['confirmReset']> = (summary, signal) => {
+    if (signal.aborted || confirmState.current === null) return false
+    return !confirmState.current || window.confirm(
+      `Apply logger config from ${loggerConfigSourceLabel(summary.source)}? This clears local raw telemetry and history and reloads the selected session.`,
+    )
+  }
+
+  if (!supabase) return null
 
   return (
     <div className="flex flex-col gap-2 p-2.5 rounded" style={{ backgroundColor: '#131313', border: '1px solid #222' }}>
@@ -490,7 +517,10 @@ function SupabaseSourcePanel() {
         Default {DEFAULT_STALE_MS} ms. {raw ? 'Polls every second; loads the whole session oldest-first, then catches up by batch ID. Charts resample to 10 Hz by frame ts_ms and play back about 2 s behind the newest sample. Freshness uses database receipt time.' : 'Groups broadcast about once per second, not at their 10 Hz sample rate.'} Host: {publicHost(cfg.supabaseUrl)}
       </span>
 
-      {raw ? <RawSourceDetails /> : <>
+      {raw ? <>
+        <LoggerConfigControls confirmReset={confirmReset} />
+        <RawSourceDetails />
+      </> : <>
       <div className="mt-1 p-2 rounded flex flex-col gap-1" style={{ backgroundColor: '#0c0c0c', border: '1px solid #1a1a1a' }}>
         <span style={labelStyle}>DIAGNOSTICS</span>
         <span style={{ fontFamily: MONO, fontSize: 7.5, color: '#a7a7a7', lineHeight: 1.55 }}>

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { MONO, Frame, CHANNELS, LOGGER_CHANNEL_DEFS, clamp, fmtNum } from '../telemetry/simulation'
-import { LOGGER_CHANNELS } from '../telemetry/raw/loggerChannels'
+import { MONO, Frame, CHANNELS, clamp, fmtNum } from '../telemetry/simulation'
+import { useChannelRegistry, type ChannelRegistry } from '../telemetry/channelRegistry'
 import { useConfig, type ChartConfig, type DropTarget, type MathChannel } from '../state/ConfigContext'
 import type { Telemetry } from '../telemetry/useTelemetry'
 import { lapsFromFrames, lapsFromMarks, lapLength, bestLap, type LapSpan } from '../telemetry/laps'
@@ -71,33 +71,34 @@ interface ListEntry {
 }
 
 /** Logger groups in config order, each with its chartable channels and its hex-only ones. */
-const LOGGER_GROUPS: { name: string; entries: ListEntry[] }[] = (() => {
+function loggerGroups(registry: ChannelRegistry): { name: string; entries: ListEntry[] }[] {
   const groups = new Map<string, ListEntry[]>()
-  const defs = new Map(LOGGER_CHANNEL_DEFS.map(d => [d.id, d]))
-  for (const c of LOGGER_CHANNELS) {
+  for (const c of registry.rawLayout.channels) {
     if (c.mappedField) continue // shown as its dashboard channel
-    const def = defs.get(c.id)
+    const def = registry.channelMap[c.id]
     const entry: ListEntry = def
       ? { id: def.id, label: def.label, unit: def.unit, color: def.color, plottable: true, note: def.description }
       : { id: c.id, label: c.name, unit: 'hex', color: '#919191', plottable: false, note: `${c.source}. ${c.note ?? ''}` }
     groups.set(c.group, [...(groups.get(c.group) ?? []), entry])
   }
   return [...groups].map(([name, entries]) => ({ name, entries }))
-})()
+}
 
 // MoTeC-style channel list: every channel (dashboard, math, and every logger channel) in
 // collapsible groups. White = receiving data now, gray = nothing recent; filled swatch = on a chart.
 function ChannelList({ telemetry, width, onClose, charted, onDragState }: { telemetry: Telemetry; width: number; onClose: () => void; charted: Set<string>; onDragState: (on: boolean) => void }) {
   const { math, dropChannel, discardTrace, chartOrder, unitPrefs, telemetrySource, supabaseMode, staleAfterMs } = useConfig()
+  const registry = useChannelRegistry()
+  const rawGroups = useMemo(() => loggerGroups(registry), [registry])
   const [removeHot, setRemoveHot] = useState(false)
   const [q, setQ] = useState('')
   const [openState, setOpenState] = useState<Record<string, boolean>>({})
   const latest = telemetry.frames[telemetry.frames.length - 1]
   const isLive = makeAvailability({
-    source: telemetrySource, mode: supabaseMode, stats: telemetry.channelStats, latest,
+    source: telemetrySource, mode: supabaseMode, stats: telemetry.channelStats, latest, rawLayout: registry.rawLayout,
     connected: telemetry.connectionStatus === 'connected',
   })
-  const liveOpaque = new Set(supabaseMode === 'raw'
+  const liveOpaque = new Set(telemetrySource === 'supabase' && supabaseMode === 'raw'
     ? recentRawReadings(telemetry.rawReadings, telemetry.rawDiagnostics?.latestSampleUs, staleAfterMs, telemetry.freshness === 'fresh').map(r => `raw:${r.id}`)
     : [])
   const unitOf = (id: string, unit: string) => (unit === 'hex' ? unit : resolveUnit(unit, unitPrefs[id]).label)
@@ -105,7 +106,7 @@ function ChannelList({ telemetry, width, onClose, charted, onDragState }: { tele
   const groups: { name: string; entries: ListEntry[] }[] = [
     { name: 'Dashboard', entries: CHANNELS.map(c => ({ id: c.id, label: c.label, unit: c.unit, color: c.color, plottable: true, note: c.description })) },
     ...(math.length ? [{ name: 'Math', entries: math.map(m => ({ id: `math:${m.id}`, label: `∑ ${m.name}`, unit: m.unit, color: '#c88bff', plottable: true })) }] : []),
-    ...LOGGER_GROUPS,
+    ...rawGroups,
   ]
   const needle = q.trim().toLowerCase()
   const live = (e: ListEntry) => (e.plottable ? isLive(e.id, math) : liveOpaque.has(e.id))
@@ -196,6 +197,7 @@ function GroupChart({ chartId, position, chart, view, range, crossFrac, math, dr
   onDragState: (on: boolean) => void
 }) {
   const { dropChannel, dropTrace, unitPrefs } = useConfig()
+  const registry = useChannelRegistry()
   const { baselines } = useZeroing()
   const [highlight, setHighlight] = useState<number | null>(null)
   const [yWin, setYWin] = useState<YWindow>(FULL_Y)
@@ -229,8 +231,8 @@ function GroupChart({ chartId, position, chart, view, range, crossFrac, math, dr
 
   const traces = chart.traces.map((trace, index) => {
     // Data, trace range, and warn/danger levels are stored in the base unit; plot in the chosen one.
-    const { def, conv } = resolveChannelDisplay(trace.channel, sample, math, unitPrefs, baselines)
-    const get = channelDisplayGetter(trace.channel, math, conv, baselines)
+    const { def, conv } = resolveChannelDisplay(trace.channel, sample, math, unitPrefs, baselines, registry)
+    const get = channelDisplayGetter(trace.channel, math, conv, baselines, registry)
     const tMin = convertValue(trace.min, conv)
     const span = convertValue(trace.max, conv) - tMin || 1
     const lo = tMin + yWin.lo * span

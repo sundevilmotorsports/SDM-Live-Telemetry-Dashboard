@@ -1,7 +1,7 @@
 import type { Frame } from '../simulation'
 import type { ChannelState } from '../live/types'
 import { emptyFrame, type MappedFrame } from '../live/mapToFrame'
-import { LOGGER_INDEX, LOGGER_SLOT_COUNT } from './loggerChannels'
+import { STATIC_LOGGER_LAYOUT, type LoggerChannelLayout } from './loggerChannels'
 import { RAW_DASHBOARD_MAPPINGS, type FrameField } from './rawMappings'
 
 export { RAW_DASHBOARD_MAPPINGS, type FrameField } from './rawMappings'
@@ -10,13 +10,18 @@ function safeTimestamp(value: number): boolean {
   return Number.isSafeInteger(value) && value >= 0
 }
 
-/** sessionStartUs is fixed by the caller to the earliest accepted time for this device. */
-export function rawChannelsToFrame(state: ChannelState, sessionStartUs: number | null, latestSampleUs: number | null = null): MappedFrame {
+/** sessionStartUs is the earliest accepted time for this device. Without a layout, only dashboard fields are mapped. */
+export function rawChannelsToFrame(
+  state: ChannelState,
+  sessionStartUs: number | null,
+  latestSampleUs: number | null = null,
+  layout: LoggerChannelLayout = STATIC_LOGGER_LAYOUT,
+): MappedFrame {
   const frame = emptyFrame()
-  // Every numeric logger channel, so any of them can be charted (raw:<name>) or used in math.
-  const raw = new Float64Array(LOGGER_SLOT_COUNT).fill(NaN)
+  // Keep the writer's layout with the samples so historical frames survive a catalog change.
+  const raw = Object.assign(new Float64Array(layout.channels.length).fill(NaN), { layout })
   for (const id in state) {
-    const slot = LOGGER_INDEX[id]
+    const slot = layout.index[id]
     const v = state[id].value
     if (slot !== undefined && Number.isFinite(v)) raw[slot] = v
   }

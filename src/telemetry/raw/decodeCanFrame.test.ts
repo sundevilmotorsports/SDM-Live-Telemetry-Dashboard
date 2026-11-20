@@ -1,3 +1,4 @@
+import { testLoggerConfig } from './loggerChannels.testFixture'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
@@ -5,7 +6,7 @@ import { decodeCanFrame, type CanSignal, type DecodedCanFrame, type LoggerConfig
 
 const realFrame = { can_id: 256, extd: false, dlc: 8, data: '0102030405060708', ts_ms: 1735500000123 }
 
-function decoded(raw: unknown, config?: LoggerConfig) {
+function decoded(raw: unknown, config: LoggerConfig = testLoggerConfig) {
   const result = decodeCanFrame(raw, config)
   expect(result.ok).toBe(true)
   if (!result.ok) throw new Error(result.reason)
@@ -17,14 +18,14 @@ function fixed(signals: CanSignal[]): LoggerConfig {
 }
 
 function invalid(raw: unknown, reason?: string) {
-  const result: DecodedCanFrame = decodeCanFrame(raw)
+  const result: DecodedCanFrame = decodeCanFrame(raw, testLoggerConfig)
   expect(result.ok).toBe(false)
   if (!result.ok && reason) expect(result.reason).toBe(reason)
 }
 
 describe('decodeCanFrame', () => {
   it('vendors the exact pinned config blob, not a reserialized approximation', () => {
-    const bytes = readFileSync(new URL('./loggerConfig.json', import.meta.url))
+    const bytes = readFileSync(new URL('./config/__fixtures__/loggerConfig.json', import.meta.url))
     const sha = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex')
     expect(sha).toBe('550fd023c1d2103e3ef71001f18a5679896db136')
   })
@@ -39,6 +40,10 @@ describe('decodeCanFrame', () => {
     expect(result.rawValues).toEqual({})
     expect(result.unknown).toBe(false)
     expect(result.skippedSignals).toBe(0)
+  })
+
+  it('does not decode known fixture IDs without a matching runtime config', () => {
+    expect(decoded(realFrame, { can_devices: [] })).toMatchObject({ unknown: true, values: {} })
   })
 
   it('honors signed and endian flags only for scaled signals', () => {
@@ -98,12 +103,11 @@ describe('decodeCanFrame', () => {
   })
 
   it('matches extended devices and rejects ambiguous bus/config matches', () => {
-    const config = fixed([{ name: 'value', start: 0, len: 1 }])
-    config.can_devices[0].extended = true
-    config.can_devices[0].id = 0x1fffffff
-    expect(decoded({ ...realFrame, extd: true, can_id: 0x1fffffff }, config).values.value).toBe(1)
-    config.can_devices.push({ ...config.can_devices[0], bus: 'Engine', fd: true })
-    expect(decodeCanFrame({ ...realFrame, extd: true, can_id: 0x1fffffff }, config)).toEqual({ ok: false, reason: 'ambiguous-id' })
+    const device = { ...fixed([{ name: 'value', start: 0, len: 1 }]).can_devices[0], extended: true, id: 0x1fffffff }
+    const frame = { ...realFrame, extd: true, can_id: device.id }
+    expect(decoded(frame, { can_devices: [device] }).values.value).toBe(1)
+    const ambiguous = { can_devices: [device, { ...device, bus: 'Engine', fd: true }] }
+    expect(decodeCanFrame(frame, ambiguous)).toEqual({ ok: false, reason: 'ambiguous-id' })
   })
 
   it.each([0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64])('accepts actual CAN FD byte length %i and ignores config fd when matching', length => {

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { ChannelActivityTracker } from './channelActivity'
 import type { ChannelState } from './live/types'
 import { RawBatchSession } from './raw/RawBatchSession'
+import { testLoggerConfig } from './raw/loggerChannels.testFixture'
 
 const state = (entries: Record<string, [tUs: number, receivedAtMs: number, value?: number]>): ChannelState =>
   Object.fromEntries(Object.entries(entries).map(([id, [tUs, receivedAtMs, value]]) => [id, { value: value ?? 1, tUs, receivedAtMs }]))
@@ -73,6 +74,7 @@ describe('RawBatchSession → tracker', () => {
     const page = [{ id: '1', session_id: SESSION, device_id: 'car-1', seq: 0, dropped_frames: 0, frames, sent_at: new Date(T0 + 3000).toISOString() }]
     const tracker = new ChannelActivityTracker()
     const session = new RawBatchSession({
+      config: testLoggerConfig,
       client: { fetchPage: async ({ afterId }) => (afterId === null ? page : []) },
       sessionId: SESSION, staleAfterMs: 3500, now: () => T0 + 3000,
       onSample: s => tracker.observe(s.channels),

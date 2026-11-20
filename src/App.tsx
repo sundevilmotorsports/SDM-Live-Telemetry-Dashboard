@@ -2,6 +2,8 @@ import { useMemo, useRef, useState } from 'react'
 import { evaluateAlerts } from './telemetry/alerts'
 import TelemetryAlerts, { AlertDock } from './components/TelemetryAlerts'
 import { useTelemetry } from './telemetry/useTelemetry'
+import { LoggerConfigProvider, useLoggerConfig } from './telemetry/raw/LoggerConfigContext'
+import { useChannelRegistry } from './telemetry/channelRegistry'
 
 import { ConfigProvider, useConfig } from './state/ConfigContext'
 import { TelemetryStatusProvider } from './state/TelemetryStatusContext'
@@ -192,14 +194,23 @@ function Workspace({ frames, telemetry, cur }: { frames: Frame[]; telemetry: Tel
   )
 }
 
-function Dashboard() {
+function DashboardHost() {
+  const cfg = useConfig()
+  const { snapshot } = useLoggerConfig()
+  const [activeNav, setActiveNav] = useState<NavId>('workspace')
+  const raw = cfg.telemetrySource === 'supabase' && cfg.supabaseMode === 'raw'
+  // Generation-owned UI state (alerts, zeroing and history) cannot cross a raw config switch.
+  return <Dashboard key={raw ? `raw:${snapshot.generation}` : 'other'} activeNav={activeNav} setActiveNav={setActiveNav} />
+}
+
+function Dashboard({ activeNav, setActiveNav }: { activeNav: NavId; setActiveNav: (nav: NavId) => void }) {
   const telemetry = useTelemetry()
   const { frames } = telemetry
   const cur = frames[frames.length - 1]
   const cfg = useConfig()
-  const [activeNav, setActiveNav] = useState<NavId>('workspace')
+  const registry = useChannelRegistry()
 
-  const activeAlerts = useMemo(() => evaluateAlerts(cur, cfg.alerts, cfg.chartCfg, cfg.math), [cur, cfg.alerts, cfg.chartCfg, cfg.math])
+  const activeAlerts = useMemo(() => evaluateAlerts(cur, cfg.alerts, cfg.chartCfg, cfg.math, registry), [cur, cfg.alerts, cfg.chartCfg, cfg.math, registry])
 
   return (
     <div className="relative flex flex-col h-full bg-[#1e1e1e] overflow-hidden select-none">
@@ -240,8 +251,10 @@ function Dashboard() {
 
 export default function App() {
   return (
-    <ConfigProvider>
-      <Dashboard />
-    </ConfigProvider>
+    <LoggerConfigProvider>
+      <ConfigProvider>
+        <DashboardHost />
+      </ConfigProvider>
+    </LoggerConfigProvider>
   )
 }

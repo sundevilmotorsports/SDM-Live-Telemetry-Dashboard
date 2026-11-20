@@ -1,7 +1,7 @@
 import { createContext, useContext, useState, useEffect, ReactNode } from 'react'
-import { CHART_BASE, CHART_BASE_MAP, CHANNEL_MAP } from '../telemetry/simulation'
+import { CHART_BASE, CHART_BASE_MAP } from '../telemetry/simulation'
 import { sanitizeUnitPrefs, type UnitPrefs } from '../telemetry/units'
-import { LOGGER_CHANNEL_BY_NAME } from '../telemetry/raw/loggerChannels'
+import { STATIC_CHANNEL_REGISTRY, useChannelRegistry, type ChannelRegistry } from '../telemetry/channelRegistry'
 import { DEFAULT_AUTO_ZERO, DEFAULT_REST_CONDITION, DEFAULT_REST_HOLD_S, OLD_DEFAULT_REST_CONDITION } from '../telemetry/zeroing'
 import { DEFAULT_TIME_RANGE, type TimeRangeConfig } from '../telemetry/chartView'
 import {
@@ -136,8 +136,8 @@ export interface ConfigState {
 const TRACE_PALETTE = ['#00ff41', '#ff3333', '#ffff00', '#00ffff', '#4488ff', '#c88bff', '#ff8800', '#33ff99', '#ff6644', '#00ffaa']
 
 /** A trace for a channel with its registry scale; math channels default to 0-100. */
-export function makeTrace(channel: string, color?: string): TraceConfig {
-  const def = channel.startsWith('math:') ? undefined : CHANNEL_MAP[channel]
+export function makeTrace(channel: string, color?: string, registry: ChannelRegistry = STATIC_CHANNEL_REGISTRY): TraceConfig {
+  const def = registry.channelMap[channel]
   return {
     channel, color: color ?? def?.color ?? TRACE_PALETTE[0],
     min: def?.min ?? 0, max: def?.max ?? 100, warnAt: null, dangerAt: null, hidden: false,
@@ -163,11 +163,11 @@ const DEFAULT_CHART_CFG: Record<string, ChartConfig> = Object.fromEntries(
 const finiteOr = (v: unknown, fallback: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : fallback)
 const nullableNum = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 
-function normalizeTrace(raw: unknown): TraceConfig | null {
+function normalizeTrace(raw: unknown, registry: ChannelRegistry): TraceConfig | null {
   if (!raw || typeof raw !== 'object') return null
   const t = raw as Record<string, unknown>
   if (typeof t.channel !== 'string' || !t.channel) return null
-  const base = makeTrace(t.channel, typeof t.color === 'string' ? t.color : undefined)
+  const base = makeTrace(t.channel, typeof t.color === 'string' ? t.color : undefined, registry)
   return {
     ...base,
     min: finiteOr(t.min, base.min), max: finiteOr(t.max, base.max),
@@ -180,7 +180,7 @@ function normalizeTrace(raw: unknown): TraceConfig | null {
  * channel per chart ({ channel, color, min, max, ... }); those become a chart
  * with that trace, plus the built-in companion traces (e.g. the other wheels).
  */
-export function normalizeCharts(order: unknown, cfg: unknown): { chartOrder: string[]; chartCfg: Record<string, ChartConfig> } {
+export function normalizeCharts(order: unknown, cfg: unknown, registry: ChannelRegistry = STATIC_CHANNEL_REGISTRY): { chartOrder: string[]; chartCfg: Record<string, ChartConfig> } {
   const savedCfg = cfg && typeof cfg === 'object' ? cfg as Record<string, unknown> : {}
   const ids = Array.isArray(order) ? order.filter((id): id is string => typeof id === 'string') : DEFAULT.chartOrder
   const chartCfg: Record<string, ChartConfig> = {}
@@ -189,13 +189,13 @@ export function normalizeCharts(order: unknown, cfg: unknown): { chartOrder: str
     const fallback = DEFAULT_CHART_CFG[id]
     let chart: ChartConfig | null = null
     if (saved && Array.isArray(saved.traces)) {
-      const traces = saved.traces.map(normalizeTrace).filter((t): t is TraceConfig => t !== null)
+      const traces = saved.traces.map(trace => normalizeTrace(trace, registry)).filter((t): t is TraceConfig => t !== null)
       chart = { title: typeof saved.title === 'string' ? saved.title : fallback?.title ?? 'CHART', traces }
     } else if (saved && typeof saved.channel === 'string') {
       const base = CHART_BASE_MAP[id]
-      const main = normalizeTrace(saved)
+      const main = normalizeTrace(saved, registry)
       const extras = (base?.extra ?? []).map(e => ({ ...makeTrace(e.channel, e.color), min: main?.min ?? base!.min, max: main?.max ?? base!.max }))
-      chart = { title: base?.label ?? CHANNEL_MAP[saved.channel]?.label.toUpperCase() ?? 'CHART', traces: [...(main ? [main] : []), ...extras] }
+      chart = { title: base?.label ?? registry.channelMap[saved.channel]?.label.toUpperCase() ?? 'CHART', traces: [...(main ? [main] : []), ...extras] }
     } else if (fallback) {
       chart = structuredClone(fallback)
     }
@@ -205,14 +205,14 @@ export function normalizeCharts(order: unknown, cfg: unknown): { chartOrder: str
 }
 
 /** Saved gauges from older versions have no style; they were all dials. */
-export function normalizeGauges(raw: unknown): GaugeConfig[] {
+export function normalizeGauges(raw: unknown, registry: ChannelRegistry = STATIC_CHANNEL_REGISTRY): GaugeConfig[] {
   if (!Array.isArray(raw)) return DEFAULT.gauges
   const out: GaugeConfig[] = []
   raw.forEach((item, i) => {
     if (!item || typeof item !== 'object') return
     const g = item as Record<string, unknown>
     if (typeof g.channel !== 'string' || !g.channel) return
-    const base = makeTrace(g.channel)
+    const base = makeTrace(g.channel, undefined, registry)
     out.push({
       id: typeof g.id === 'string' && g.id ? g.id : `g${i}`,
       channel: g.channel,
@@ -276,19 +276,19 @@ const DEFAULT: ConfigState = {
 const WIDGET_IDS = ['gauges', 'steering', 'suspension', 'bottom']
 
 /** Repairs a profile's layout the same way saved config is repaired (older/hand-edited/imported data). */
-export function normalizeProfileData(raw: unknown): ProfileData {
+export function normalizeProfileData(raw: unknown, registry: ChannelRegistry = STATIC_CHANNEL_REGISTRY): ProfileData {
   const r = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {}
-  const { chartOrder, chartCfg } = normalizeCharts(r.chartOrder ?? [], r.chartCfg ?? {})
+  const { chartOrder, chartCfg } = normalizeCharts(r.chartOrder ?? [], r.chartCfg ?? {}, registry)
   const order = Array.isArray(r.widgetOrder) ? r.widgetOrder.filter((id): id is string => typeof id === 'string' && WIDGET_IDS.includes(id)) : []
   const widgetOrder = [...new Set([...order, ...WIDGET_IDS])]
   const savedLayout = r.layout && typeof r.layout === 'object' ? r.layout as Record<string, unknown> : {}
   const layout = { ...DEFAULT.layout }
   for (const key of Object.keys(layout) as (keyof LayoutFlags)[]) if (typeof savedLayout[key] === 'boolean') layout[key] = savedLayout[key] as boolean
-  return { gauges: normalizeGauges(r.gauges), layout, widgetOrder, chartOrder, chartCfg, panelSizes: sanitizePanelSizes(r.panelSizes) }
+  return { gauges: normalizeGauges(r.gauges, registry), layout, widgetOrder, chartOrder, chartCfg, panelSizes: sanitizePanelSizes(r.panelSizes) }
 }
 
 /** Saved profiles, repaired; the active profile always gets a valid entry. */
-function normalizeProfiles(saved: unknown, activeId: unknown, working: ProfileData): { profiles: Profile[]; activeProfileId: string } {
+function normalizeProfiles(saved: unknown, activeId: unknown, working: ProfileData, registry: ChannelRegistry): { profiles: Profile[]; activeProfileId: string } {
   const out: Profile[] = []
   if (Array.isArray(saved)) {
     for (const item of saved) {
@@ -299,7 +299,7 @@ function normalizeProfiles(saved: unknown, activeId: unknown, working: ProfileDa
         id: p.id,
         name: typeof p.name === 'string' && p.name.trim() ? p.name.trim().slice(0, 40) : 'Profile',
         ...(typeof p.presetId === 'string' && PRESET_BY_ID[p.presetId] ? { presetId: p.presetId } : {}),
-        data: normalizeProfileData(p.data),
+        data: normalizeProfileData(p.data, registry),
       })
     }
   }
@@ -365,9 +365,9 @@ interface Ctx extends ConfigState {
   closeConfig: () => void
 }
 
-function chartTitleFor(channel: string, math: MathChannel[]): string {
+function chartTitleFor(channel: string, math: MathChannel[], registry: ChannelRegistry): string {
   if (channel.startsWith('math:')) return (math.find(m => `math:${m.id}` === channel)?.name ?? 'MATH').toUpperCase()
-  return (CHANNEL_MAP[channel]?.label ?? channel).toUpperCase()
+  return (registry.channelMap[channel]?.label ?? channel).toUpperCase()
 }
 
 /** Pure state transition for drag-and-drop grouping (exported for tests). */
@@ -376,6 +376,7 @@ export function applyDrop(
   channel: string,
   from: { chartId: string; index: number; trace: TraceConfig } | null,
   target: DropTarget,
+  registry: ChannelRegistry = STATIC_CHANNEL_REGISTRY,
 ): ConfigState {
   if (from && target.kind === 'into' && target.chartId === from.chartId) return s
   if (target.kind === 'into' && !s.chartCfg[target.chartId]) return s
@@ -400,11 +401,11 @@ export function applyDrop(
   if (target.kind === 'into') {
     const dst = chartCfg[target.chartId]
     if (!from && dst.traces.some(t => t.channel === channel)) return s // already overlaid there
-    const trace = from ? from.trace : makeTrace(channel, nextTraceColor(dst.traces))
+    const trace = from ? from.trace : makeTrace(channel, nextTraceColor(dst.traces), registry)
     chartCfg[target.chartId] = { ...dst, traces: [...dst.traces, trace] }
   } else {
     const id = `chart-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
-    chartCfg[id] = { title: chartTitleFor(channel, s.math), traces: [from ? from.trace : makeTrace(channel)] }
+    chartCfg[id] = { title: chartTitleFor(channel, s.math, registry), traces: [from ? from.trace : makeTrace(channel, undefined, registry)] }
     chartOrder.splice(insertAt, 0, id)
   }
   return { ...s, chartCfg, chartOrder: chartOrder.filter(id => chartCfg[id]) }
@@ -433,6 +434,7 @@ const ConfigCtx = createContext<Ctx | null>(null)
 const KEY = 'motec-dash-config-v1'
 
 export function ConfigProvider({ children }: { children: ReactNode }) {
+  const registry = useChannelRegistry()
   const [state, setState] = useState<ConfigState>(() => {
     try {
       const raw = localStorage.getItem(KEY)
@@ -447,7 +449,7 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
         if (!saved.telemetryDeviceId) merged.telemetryDeviceId = DEFAULT.telemetryDeviceId
         if (saved.supabaseMode !== 'raw' && saved.supabaseMode !== 'broadcast') merged.supabaseMode = DEFAULT.supabaseMode
         if (!saved.staleAfterMs) merged.staleAfterMs = DEFAULT.staleAfterMs
-        Object.assign(merged, normalizeCharts(saved.chartOrder ?? DEFAULT.chartOrder, saved.chartCfg ?? DEFAULT.chartCfg))
+        Object.assign(merged, normalizeCharts(saved.chartOrder ?? DEFAULT.chartOrder, saved.chartCfg ?? DEFAULT.chartCfg, registry))
         if (!saved.wheelReferenceAdded) {
           const wheels = merged.chartCfg.wheels
           if (wheels && wheels.traces.some(t => ['wFL', 'wFR', 'wRL', 'wRR'].includes(t.channel)) && !wheels.traces.some(t => t.channel === 'wheelRef')) {
@@ -456,13 +458,11 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
         }
         merged.wheelReferenceAdded = true
         merged.timeRange = normalizeTimeRange(saved.timeRange)
-        merged.gauges = normalizeGauges(saved.gauges)
+        merged.gauges = normalizeGauges(saved.gauges, registry)
         merged.layout = { ...DEFAULT.layout, ...saved.layout }
-        // Logger channels used to be keyed by bare name (t_MAT); they are now channel ids (raw:t_MAT).
-        const loggerKey = (k: string) => LOGGER_CHANNEL_BY_NAME[k]?.id ?? k
         merged.panelSizes = sanitizePanelSizes(saved.panelSizes)
-        merged.unitPrefs = Object.fromEntries(Object.entries(sanitizeUnitPrefs(saved.unitPrefs)).map(([k, v]) => [loggerKey(k), v]))
-        merged.autoZero = Array.isArray(saved.autoZero) ? [...new Set(saved.autoZero.filter((k): k is string => typeof k === 'string').map(loggerKey))] : DEFAULT.autoZero
+        merged.unitPrefs = sanitizeUnitPrefs(saved.unitPrefs)
+        merged.autoZero = Array.isArray(saved.autoZero) ? [...new Set(saved.autoZero.filter((k): k is string => typeof k === 'string'))] : DEFAULT.autoZero
         if (typeof saved.restCondition !== 'string' || saved.restCondition === OLD_DEFAULT_REST_CONDITION) merged.restCondition = DEFAULT.restCondition
         if (typeof saved.restHoldS !== 'number' || !Number.isFinite(saved.restHoldS) || saved.restHoldS < 0) merged.restHoldS = DEFAULT.restHoldS
         if (!merged.widgetOrder.includes('steering')) {
@@ -470,13 +470,30 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
           const gaugesIndex = merged.widgetOrder.indexOf('gauges')
           merged.widgetOrder.splice(gaugesIndex + 1, 0, 'steering')
         }
-        Object.assign(merged, normalizeProfiles(saved.profiles, saved.activeProfileId, snapshotOf(merged)))
+        Object.assign(merged, normalizeProfiles(saved.profiles, saved.activeProfileId, snapshotOf(merged), registry))
         return merged
       }
     } catch { /* ignore */ }
-    return { ...DEFAULT, ...normalizeProfiles(null, null, snapshotOf(DEFAULT)) }
+    return { ...DEFAULT, ...normalizeProfiles(null, null, snapshotOf(DEFAULT), registry) }
   })
   const [configTarget, setConfigTarget] = useState<ConfigTarget | null>(null)
+
+  useEffect(() => {
+    // Legacy preferences used bare logger names. Resolve them only once a catalog is available.
+    const migrate = (key: string) => key.startsWith('raw:') || registry.channelMap[key] ? key : registry.rawLayout.byName[key]?.id ?? key
+    setState(s => {
+      const legacy = Object.entries(s.unitPrefs).filter(([key]) => migrate(key) !== key)
+      const autoZero = s.autoZero.map(migrate)
+      if (!legacy.length && autoZero.every((key, i) => key === s.autoZero[i])) return s
+      const unitPrefs = { ...s.unitPrefs }
+      for (const [key, unit] of legacy) {
+        const id = migrate(key)
+        if (unitPrefs[id] === undefined) unitPrefs[id] = unit
+        delete unitPrefs[key]
+      }
+      return { ...s, unitPrefs, autoZero: [...new Set(autoZero)] }
+    })
+  }, [registry])
 
   useEffect(() => {
     // The active profile's stored copy is refreshed on save (switching also does it).
@@ -493,7 +510,7 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     setChartOrder: chartOrder => setState(s => ({ ...s, chartOrder })),
     updateChart: (id, patch) => setState(s => (s.chartCfg[id] ? { ...s, chartCfg: { ...s.chartCfg, [id]: { ...s.chartCfg[id], ...patch } } } : s)),
     updateTrace: (chartId, index, patch) => setState(s => withTraces(s, chartId, traces => traces.map((t, i) => (i === index ? { ...t, ...patch } : t)))),
-    addTrace: (chartId, channel) => setState(s => withTraces(s, chartId, traces => [...traces, makeTrace(channel, nextTraceColor(traces))])),
+    addTrace: (chartId, channel) => setState(s => withTraces(s, chartId, traces => [...traces, makeTrace(channel, nextTraceColor(traces), registry)])),
     removeTrace: (chartId, index) => setState(s => withTraces(s, chartId, traces => traces.filter((_, i) => i !== index))),
     moveTrace: (chartId, index, delta) => setState(s => withTraces(s, chartId, traces => {
       const j = index + delta
@@ -517,11 +534,11 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
       return { ...s, chartOrder: s.chartOrder.filter(c => c !== id), chartCfg }
     }),
     setTimeRange: patch => setState(s => ({ ...s, timeRange: { ...s.timeRange, ...patch } })),
-    dropChannel: (channel, target) => setState(s => applyDrop(s, channel, null, target)),
+    dropChannel: (channel, target) => setState(s => applyDrop(s, channel, null, target, registry)),
     discardTrace: (chartId, index) => setState(s => discardTrace(s, chartId, index)),
     dropTrace: (fromChartId, index, target) => setState(s => {
       const trace = s.chartCfg[fromChartId]?.traces[index]
-      return trace ? applyDrop(s, trace.channel, { chartId: fromChartId, index, trace }, target) : s
+      return trace ? applyDrop(s, trace.channel, { chartId: fromChartId, index, trace }, target, registry) : s
     }),
     setTelemetrySource: telemetrySource => setState(s => ({ ...s, telemetrySource })),
     setWsUrl: wsUrl => setState(s => ({ ...s, wsUrl })),
@@ -572,7 +589,7 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     },
     exportProfile: id => exportProfile(syncActive(state), id),
     importProfile: text => {
-      const result = parseProfileImport(text, normalizeProfileData)
+      const result = parseProfileImport(text, raw => normalizeProfileData(raw, registry))
       if (!result.ok) return result.reason
       setConfigTarget(null)
       setState(s => addProfile(s, { name: result.name, data: result.data, presetId: result.presetId && PRESET_BY_ID[result.presetId] ? result.presetId : undefined }))

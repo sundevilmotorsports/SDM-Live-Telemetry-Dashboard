@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true
+  },
+  // Add raw pipeline modules as they are decoupled from the dashboard and the bundled snapshot.
+  "include": ["src/telemetry/raw/config/**/*"],
+  "exclude": []
+}

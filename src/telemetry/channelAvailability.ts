@@ -1,10 +1,10 @@
-import { CHANNELS, CHANNEL_MAP, HZ, type Frame } from './simulation'
+import { CHANNELS, DASHBOARD_CHANNEL_MAP, HZ, type Frame } from './simulation'
 import { exprIdentifiers } from './expression'
 import { DASHBOARD_FIELD_MAPPINGS } from './live/mapToFrame'
 import { LIVE_CHANNEL_MAP } from './live/channelSet1'
 import { RAW_DASHBOARD_MAPPINGS } from './raw/mapRawToFrame'
 import { rawChannelUnit } from './units'
-import { LOGGER_CHANNEL_BY_NAME, RAW_CHANNEL_PREFIX } from './raw/loggerChannels'
+import { STATIC_LOGGER_LAYOUT, RAW_CHANNEL_PREFIX, type LoggerChannelLayout } from './raw/loggerChannels'
 import type { ChannelStat } from './channelActivity'
 import type { MathChannel, SupabaseMode, TelemetrySource } from '../state/ConfigContext'
 
@@ -14,6 +14,8 @@ export interface AvailabilityInput {
   /** Per-source-channel activity (supabase sources only). */
   stats: ChannelStat[]
   latest: Frame | undefined
+  /** Active raw catalog; when omitted, use the latest frame's layout or the static catalog. */
+  rawLayout?: LoggerChannelLayout
   /** WebSocket only: whether the socket is open. */
   connected: boolean
 }
@@ -38,15 +40,19 @@ function fieldSources(mode: SupabaseMode): Record<string, { sourceId: string; to
  */
 export function makeAvailability(input: AvailabilityInput): (channelId: string, math: MathChannel[]) => boolean {
   const { source, mode, stats, latest, connected } = input
+  const { byName } = input.rawLayout ?? latest?.raw?.layout ?? STATIC_LOGGER_LAYOUT
   const sources = source === 'supabase' ? fieldSources(mode) : {}
   const activeSources = new Set(stats.filter(s => s.active).map(s => s.id))
 
   const base = (id: string): boolean => {
     // Logger channels exist only in raw CAN mode.
-    if (id.startsWith(RAW_CHANNEL_PREFIX)) return source === 'supabase' && mode === 'raw' && activeSources.has(id.slice(RAW_CHANNEL_PREFIX.length))
-    if (source === 'simulation') return true
-    const def = CHANNEL_MAP[id]
+    if (id.startsWith(RAW_CHANNEL_PREFIX)) {
+      const name = id.slice(RAW_CHANNEL_PREFIX.length)
+      return source === 'supabase' && mode === 'raw' && byName[name]?.kind === 'numeric' && activeSources.has(name)
+    }
+    const def = DASHBOARD_CHANNEL_MAP[id]
     if (!def) return false
+    if (source === 'simulation') return true
     if (source === 'websocket') return connected && latest !== undefined && Number.isFinite(def.get(latest))
     if (id === 'wheelRef') return WHEELS.filter(w => base(w)).length >= 2
     const src = sources[id]
@@ -59,7 +65,10 @@ export function makeAvailability(input: AvailabilityInput): (channelId: string, 
     if (!mc) return false
     const inputs = exprIdentifiers(mc.expr)
     // Math can name logger channels directly (t_MAT, '%_TPS'); resolve them to their channel id.
-    return inputs.length > 0 && inputs.every(name => base(CHANNEL_MAP[name] ? name : LOGGER_CHANNEL_BY_NAME[name]?.id ?? name))
+    return inputs.length > 0 && inputs.every(name => {
+      if (DASHBOARD_CHANNEL_MAP[name] || name.startsWith(RAW_CHANNEL_PREFIX)) return base(name)
+      return source === 'supabase' && mode === 'raw' && byName[name]?.kind === 'numeric' && activeSources.has(name)
+    })
   }
   return isActive
 }
@@ -98,13 +107,14 @@ export function buildChannelRows(input: AvailabilityInput & {
       .map(c => ({ key: c.id, sourceId: c.id, label: c.label, group: DASHBOARD_GROUP, baseUnit: c.unit, value: c.get(latest), rateHz: packetRate > 0 ? packetRate : null }))
   }
 
+  const { byName } = input.rawLayout ?? latest?.raw?.layout ?? STATIC_LOGGER_LAYOUT
   const byFieldSource = new Map(Object.entries(fieldSources(mode)).map(([field, s]) => [s.sourceId, { field, toDashboard: s.toDashboard }]))
   const rows = stats
     .filter(s => s.active)
     .map((s): ChannelRow => {
       const mapped = byFieldSource.get(s.id)
-      const def = mapped ? CHANNEL_MAP[mapped.field] : undefined
-      const logger = mode === 'raw' ? LOGGER_CHANNEL_BY_NAME[s.id] : undefined
+      const def = mapped ? DASHBOARD_CHANNEL_MAP[mapped.field] : undefined
+      const logger = mode === 'raw' ? byName[s.id] : undefined
       if (mapped && def) {
         return { key: def.id, sourceId: s.id, label: def.label, group: DASHBOARD_GROUP, baseUnit: def.unit, value: s.value * mapped.toDashboard, rateHz: s.rateHz }
       }
@@ -120,7 +130,7 @@ export function buildChannelRows(input: AvailabilityInput & {
     })
   if (mode === 'raw') {
     for (const o of opaque) {
-      const logger = LOGGER_CHANNEL_BY_NAME[o.id]
+      const logger = byName[o.id]
       if (logger?.kind !== 'opaque') continue
       rows.push({ key: logger.id, sourceId: o.id, label: o.id, group: logger.group, baseUnit: '', value: NaN, rateHz: null, hex: o.hex })
     }

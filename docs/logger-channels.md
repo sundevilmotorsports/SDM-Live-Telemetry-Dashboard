@@ -1,8 +1,10 @@
 # Logger channels on the dashboard
 
-Goal: every channel in the logger's `config.json` (sundevilmotorsports/logger@9338e3c) can be displayed. The model is MoTeC i2's: every logged channel appears in a grouped channel list, can be dropped onto any chart or gauge, used in math, and is greyed out when it has no data.
+The dashboard derives its channel list from the active logger `config.json`. It loads the GitHub default at startup, or uses a file or pasted JSON supplied in the raw source settings. Supported numeric channels can be selected in charts, gauges, and math; channels without data are greyed out.
 
 ## How each kind of channel is displayed
+
+Counts below describe the original logger config; the active config determines which channels are present.
 
 | Kind | Count | Display |
 |---|---|---|
@@ -11,7 +13,7 @@ Goal: every channel in the logger's `config.json` (sundevilmotorsports/logger@93
 | 8-byte tyre temperature arrays (`*_TTA`, `*_TTB`) | 8 | Listed (italic) and shown as hex bytes in the Channels table; not plottable until their layout is defined |
 | Logger ADC inputs (dampers, brake pressures, steering) | 7 | Listed (gray) with the reason; chartable as soon as data arrives (see below) |
 
-Code: catalog `src/telemetry/raw/loggerChannels.ts` (generated from the config, so config changes flow through), channel defs `LOGGER_CHANNEL_DEFS` in `src/telemetry/simulation.ts`, values carried per frame in `Frame.raw` (fixed slot per channel, `Float64Array`), list UI in `src/components/TimeSeriesPanel.tsx`, table in `src/views/ChannelTable.tsx`.
+The shared catalog is generated in `src/telemetry/raw/config/catalog.ts`. `src/telemetry/channelRegistry.tsx` adapts it to dashboard IDs, and raw frames carry the slot layout used to write their `Float64Array` values.
 
 Ranges default to the signal's full scale from its width, sign and scale (% → 0–100, °C → −20–150); adjust per trace/gauge in its config. Units come from the channel name only where it states one; the rest show no unit rather than a guess.
 
@@ -43,7 +45,7 @@ The logger reads these from its own ADS7951 ADC at 500 Hz (`src/adc.rs`) and wri
 ]}
 ```
 
-(`id` is a placeholder.) The decoder and channel catalog merge this file with the vendored config; an ADC name that appears as a CAN signal becomes a live numeric channel automatically (tested in `loggerChannels.test.ts`), and the damper auto-zero (`raw:l_*_damper`) starts working. Counts → mm / kPa / degrees needs per-sensor calibration (a `scale`/`offset` per signal); until then the channels read in counts, which auto-zero makes usable as "counts from the pit baseline".
+(`id` is a placeholder.) The decoder and channel catalog compose this file with the active logger config; an ADC name that appears as a CAN signal becomes a live numeric channel automatically (tested in `loggerChannels.test.ts`), and the damper auto-zero (`raw:l_*_damper`) starts working. Counts → mm / kPa / degrees needs per-sensor calibration (a `scale`/`offset` per signal); until then the channels read in counts, which auto-zero makes usable as "counts from the pit baseline".
 
 ### 2. Tyre temperature arrays: `FLT_TTA/TTB`, `FRT_TTA/TTB`, `RLT_TTA/TTB`, `RRT_TTA/TTB`
 

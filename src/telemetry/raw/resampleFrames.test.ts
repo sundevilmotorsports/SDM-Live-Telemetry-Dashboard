@@ -1,3 +1,4 @@
+import { testLoggerConfig } from './loggerChannels.testFixture'
 import { describe, expect, it } from 'vitest'
 import { BUFFER } from '../simulation'
 import { emptyFrame } from '../live/mapToFrame'
@@ -102,6 +103,7 @@ describe('RawBatchSession → resampler pipeline', () => {
     const emitted: ReturnType<typeof at>[] = []
     let accepted = 0
     const session = new RawBatchSession({
+      config: testLoggerConfig,
       client: { fetchPage: async ({ afterId }) => (afterId === null ? page : []) },
       sessionId: SESSION,
       staleAfterMs: 3500,

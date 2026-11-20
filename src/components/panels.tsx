@@ -1,5 +1,6 @@
 import { Fragment } from 'react'
 import { Frame, MONO, LAP_LEN } from '../telemetry/simulation'
+import { useChannelRegistry } from '../telemetry/channelRegistry'
 import { useConfig, GAUGE_STYLES, type GaugeStyle } from '../state/ConfigContext'
 import { convertLevel, convertValue, decimalsFor } from '../telemetry/units'
 import { useZeroing } from '../state/ZeroingContext'
@@ -29,6 +30,7 @@ const STYLE_WEIGHT: Record<GaugeStyle, number> = { dial: 2, vbar: 1, hbar: 2 }
 
 export function GaugePanel({ frames }: { frames: Frame[] }) {
   const { gauges, setGauges, math, openConfig, unitPrefs, panelSizes, setPanelSizes } = useConfig()
+  const registry = useChannelRegistry()
   const { baselines } = useZeroing()
   const cur = frames[frames.length - 1] ?? EMPTY_FRAME
   const gaugeWeight = (g: { id: string; style: GaugeStyle }) => panelSizes[`g.${g.id}`] ?? STYLE_WEIGHT[g.style]
@@ -43,7 +45,7 @@ export function GaugePanel({ frames }: { frames: Frame[] }) {
       <div className="flex flex-1 items-stretch justify-around px-4 py-1 gap-2">
         {gauges.map((g, i) => {
           // Gauge range/limits are stored in the channel's base unit; show them in the chosen unit.
-          const { value, def, conv } = resolveChannelDisplay(g.channel, cur, math, unitPrefs, baselines)
+          const { value, def, conv } = resolveChannelDisplay(g.channel, cur, math, unitPrefs, baselines, registry)
           const common = {
             value, min: convertValue(g.min, conv), max: convertValue(g.max, conv), label: def.label, unit: def.unit, color: def.color,
             warningAt: convertLevel(g.warnAt, conv), dangerAt: convertLevel(g.dangerAt, conv), dp: decimalsFor(def.unit),

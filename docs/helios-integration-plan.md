@@ -46,8 +46,9 @@ helios/
   README.md                        how to apply: copy, git apply, pnpm install, test
   packages/can-live/               NEW workspace package @helios/can-live (React-free)
     package.json, tsconfig.json
-    src/decode/                    decodeCanFrame, loggerConfig.json, canExtensions.json
-    src/catalog/                   loggerChannels (80 channels: 73 CAN + 7 ADC) -> ChannelMeta
+    src/decode/                    decodeCanFrame (takes the active runtime config)
+    src/config/                    shared config loader, validator, catalog, and test-only fixtures
+    src/catalog/                   runtime logger catalog -> ChannelMeta
     src/session/                   RawBatchSession (fetch, dedupe, decode), resampler
     src/supabase/                  sessionsApi, batchesApi; take a SupabaseClient as a parameter
     src/live-buffer.ts             ring buffer -> fresh ChannelStore (Nick's task 9 design)
@@ -131,6 +132,7 @@ Send the questions in `helios/NICK.md` (also see "Alignment with the devkit" bel
   `helios/packages/can-live`, keeping their tests.
 - Remove ties to this dashboard: the `Frame` type, `getSupabaseClient`, and the helpers in
   `live/broadcastClient`. The Supabase client is a parameter everywhere.
+- Move the React-free config module into the package and pass host-owned extensions at construction. Helios calls `ensureLoaded()` on its first live connection. GitHub is a separate availability dependency; offer upload/paste if the fetch fails. No production config is bundled.
 - Point the dashboard at the package. All of this repo's tests stay green.
 
 ### Phase 3: ChannelStore adapter and LiveBuffer (about 1 day)
@@ -225,7 +227,7 @@ Departures from the devkit design that need Nick's sign-off (they come with raw 
 
 7. **Not Arrow, not a channel set.** The devkit design is "Arrow from the function inward"
    and versioned channel sets ("register, never edit"). Raw CAN stores JSON frames in
-   `can_batches` and decodes with the logger config shipped in the client, so the
+   `can_batches` and decodes with a runtime logger config, so the
    compactor, `downsampled_1hz` and the parquet bucket don't cover it. Proposed: record
    the logger config version or hash on each session so old data stays decodable after
    the config changes.

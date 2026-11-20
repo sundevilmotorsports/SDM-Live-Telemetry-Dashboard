@@ -2,10 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { buildChannelRows, makeAvailability, type AvailabilityInput } from './channelAvailability'
 import type { ChannelStat } from './channelActivity'
 import { makeFrame } from './simulation'
+import { createChannelRegistry } from './channelRegistry'
+import { testLoggerConfig } from './raw/loggerChannels.testFixture'
+import { rawChannelsToFrame } from './raw/mapRawToFrame'
 import type { MathChannel } from '../state/ConfigContext'
 
 const stat = (id: string, value: number, active = true, rateHz: number | null = 100): ChannelStat => ({ id, value, tUs: 0, receivedAtMs: 0, rateHz, active })
 const base = (over: Partial<AvailabilityInput>): AvailabilityInput => ({ source: 'supabase', mode: 'raw', stats: [], latest: undefined, connected: false, ...over })
+const fixtureLayout = createChannelRegistry(testLoggerConfig).rawLayout
 const math: MathChannel[] = [
   { id: 'm1', name: 'Avg Wheel', unit: 'km/h', expr: '(wFL + wFR + wRL + wRR) / 4' },
   { id: 'm2', name: 'Throttle x2', unit: '%', expr: 'throttle * 2' },
@@ -61,22 +65,45 @@ describe('makeAvailability', () => {
 })
 
 describe('logger channels (raw:<name>)', () => {
+  it('groups host numeric and opaque channels, and resolves host names in math', () => {
+    const { rawLayout } = createChannelRegistry({ can_devices: [{
+      id: 0x654, extended: false, fd: true,
+      signals: { Fixed: [{ name: 'host_measurement', start: 0, len: 1 }, { name: 'host_bytes', start: 1, len: 8 }] },
+    }] })
+    const stats = [stat('host_measurement', 7)]
+    const mathChannels = [{ id: 'host', name: 'Host math', unit: '', expr: 'host_measurement * 2' }]
+    const input = base({ stats, rawLayout })
+    expect(makeAvailability(input)('raw:host_measurement', [])).toBe(true)
+    expect(makeAvailability(input)('math:host', mathChannels)).toBe(true)
+    expect(makeAvailability(base({ ...input, mode: 'broadcast' }))('math:host', mathChannels)).toBe(false)
+    expect(makeAvailability(base({ ...input, source: 'simulation' }))('math:host', mathChannels)).toBe(false)
+    expect(makeAvailability(base({ stats }))('raw:host_measurement', [])).toBe(false)
+
+    // Out-of-scope consumers can also pick up the catalog from a raw frame.
+    const latest = rawChannelsToFrame({}, null, null, rawLayout).frame
+    const rows = buildChannelRows({ ...base({ stats, latest }), packetRate: 0, opaque: [{ id: 'host_bytes', hex: '0102030405060708' }] })
+    expect(rows).toMatchObject([
+      { key: 'raw:host_bytes', group: 'CAN 0x654', hex: '0102030405060708' },
+      { key: 'raw:host_measurement', group: 'CAN 0x654', value: 7 },
+    ])
+  })
   it('are receiving only in raw mode with a fresh source sample', () => {
     const stats = [stat('t_MAT', 40), stat('a_Lat', 0.1, false)]
-    expect(makeAvailability(base({ stats }))('raw:t_MAT', math)).toBe(true)
-    expect(makeAvailability(base({ stats }))('raw:a_Lat', math)).toBe(false)
-    expect(makeAvailability(base({ source: 'simulation' }))('raw:t_MAT', math)).toBe(false) // simulation has no logger data
-    expect(makeAvailability(base({ mode: 'broadcast', stats }))('raw:t_MAT', math)).toBe(false)
+    expect(makeAvailability(base({ stats }))('raw:t_MAT', math)).toBe(false)
+    expect(makeAvailability(base({ stats, rawLayout: fixtureLayout }))('raw:t_MAT', math)).toBe(true)
+    expect(makeAvailability(base({ stats, rawLayout: fixtureLayout }))('raw:a_Lat', math)).toBe(false)
+    expect(makeAvailability(base({ source: 'simulation', rawLayout: fixtureLayout }))('raw:t_MAT', math)).toBe(false) // simulation has no logger data
+    expect(makeAvailability(base({ mode: 'broadcast', stats, rawLayout: fixtureLayout }))('raw:t_MAT', math)).toBe(false)
   })
 
   it('math can use logger names, quoted when they are not identifiers', () => {
     const m: MathChannel[] = [{ id: 'x', name: 'x', unit: '', expr: "t_MAT + '%_TPS' + r_engine" }]
-    expect(makeAvailability(base({ stats: [stat('t_MAT', 1), stat('%_TPS', 1), stat('r_engine', 1)] }))('math:x', m)).toBe(true)
-    expect(makeAvailability(base({ stats: [stat('t_MAT', 1), stat('%_TPS', 1)] }))('math:x', m)).toBe(false)
+    expect(makeAvailability(base({ rawLayout: fixtureLayout, stats: [stat('t_MAT', 1), stat('%_TPS', 1), stat('r_engine', 1)] }))('math:x', m)).toBe(true)
+    expect(makeAvailability(base({ rawLayout: fixtureLayout, stats: [stat('t_MAT', 1), stat('%_TPS', 1)] }))('math:x', m)).toBe(false)
   })
 
   it('opaque byte arrays get a hex row; numeric channels never get a duplicate hex row', () => {
-    const rows = buildChannelRows({ ...base({ stats: [stat('MLPOT', 42)] }), packetRate: 0, opaque: [{ id: 'FLT_TTA', hex: '0102030405060708' }, { id: 'MLPOT', hex: '2a' }] })
+    const rows = buildChannelRows({ ...base({ rawLayout: fixtureLayout, stats: [stat('MLPOT', 42)] }), packetRate: 0, opaque: [{ id: 'FLT_TTA', hex: '0102030405060708' }, { id: 'MLPOT', hex: '2a' }] })
     expect(rows.map(r => r.sourceId).sort()).toEqual(['FLT_TTA', 'MLPOT'])
     expect(rows.find(r => r.sourceId === 'FLT_TTA')).toMatchObject({ key: 'raw:FLT_TTA', group: 'Wheels & Tyres', hex: '0102030405060708' })
     expect(rows.find(r => r.sourceId === 'MLPOT')).toMatchObject({ value: 42, group: 'Pots (0x3B0)' })
@@ -86,7 +113,7 @@ describe('logger channels (raw:<name>)', () => {
 describe('buildChannelRows', () => {
   it('raw: lists only receiving channels, mapped ones under their dashboard name, others by logger id', () => {
     const rows = buildChannelRows({
-      ...base({ stats: [stat('r_engine', 2634, true, 100), stat('t_MAT', 40.5, true, 10), stat('a_Lat', 0.2, true, 50), stat('%_TPS', 7, false), stat('rate_lpm_1', 3, true, null)] }),
+      ...base({ rawLayout: fixtureLayout, stats: [stat('r_engine', 2634, true, 100), stat('t_MAT', 40.5, true, 10), stat('a_Lat', 0.2, true, 50), stat('%_TPS', 7, false), stat('rate_lpm_1', 3, true, null)] }),
       packetRate: 0,
     })
     expect(rows.map(r => r.sourceId).sort()).toEqual(['a_Lat', 'r_engine', 'rate_lpm_1', 't_MAT'])

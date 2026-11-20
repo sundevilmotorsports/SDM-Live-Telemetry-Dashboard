@@ -1,45 +1,6 @@
-import vendoredConfig from './loggerConfig.json'
-import canExtensions from './canExtensions.json'
+import type { CanSignal, LoggerConfig } from './config/schema'
 
-/**
- * Provenance: sundevilmotorsports/logger@9338e3cfb6c77be5bfc485b3cc75e502d610514e
- * Config: https://github.com/sundevilmotorsports/logger/blob/9338e3cfb6c77be5bfc485b3cc75e502d610514e/config.json
- * Semantics: https://github.com/sundevilmotorsports/logger/blob/9338e3cfb6c77be5bfc485b3cc75e502d610514e/src/can.rs
- * Config Git blob: 550fd023c1d2103e3ef71001f18a5679896db136 (vendored byte-for-byte).
-
- * ADC channels are separate hardware inputs, not CAN payload calibration.
- */
-export interface CanSignal {
-  name: string
-  start: number
-  len: number
-  signed?: boolean
-  big_endian?: boolean
-  scale?: number | null
-  offset?: number
-}
-
-export interface LoggerConfig {
-  can_devices: {
-    id: number
-    extended: boolean
-    fd: boolean
-    bus?: string
-    signals: { Fixed: CanSignal[] } | {
-      Muxed: { byte: number; groups: { type_val: number; signals: CanSignal[] }[] }
-    }
-  }[]
-}
-
-/**
- * The vendored logger config plus dashboard-side frames (canExtensions.json), e.g. a logger
- * ADC broadcast. Duplicate ID/extd pairs are rejected per frame as 'ambiguous-id', so an
- * extension that collides with a logger device is visible instead of silently winning.
- */
-export const loggerConfig: LoggerConfig & { adc_channels: { name: string; channel: number }[] } = {
-  ...vendoredConfig,
-  can_devices: [...(vendoredConfig as LoggerConfig).can_devices, ...(canExtensions.can_devices as LoggerConfig['can_devices'])],
-}
+export type { CanSignal, LoggerConfig } from './config/schema'
 
 export type DecodedCanFrame = {
   ok: true
@@ -77,9 +38,9 @@ function scaledInteger(bytes: Uint8Array, signal: CanSignal): bigint {
  * dlc is the actual byte length, never a CAN FD DLC code. Match ID + extd only,
  * like firmware (fd is not a selector). Duplicate matches are rejected because
  * Supabase carries no bus and choosing a physical network would invent data.
- * The optional typed config supports focused firmware-semantics tests.
+ * The caller supplies the runtime config, including any host extensions.
  */
-export function decodeCanFrame(raw: unknown, config: LoggerConfig = loggerConfig): DecodedCanFrame {
+export function decodeCanFrame(raw: unknown, config: LoggerConfig): DecodedCanFrame {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, reason: 'not-object' }
   const input = raw as Record<string, unknown>
   if (typeof input.extd !== 'boolean') return { ok: false, reason: 'extd' }
@@ -114,7 +75,7 @@ export function decodeCanFrame(raw: unknown, config: LoggerConfig = loggerConfig
   if (!device) return { ...result, unknown: true }
 
   const data = Uint8Array.from({ length: input.dlc }, (_, i) => Number.parseInt((input.data as string).slice(i * 2, i * 2 + 2), 16))
-  let signals: CanSignal[]
+  let signals: readonly CanSignal[]
   if ('Fixed' in device.signals) {
     signals = device.signals.Fixed
   } else {
